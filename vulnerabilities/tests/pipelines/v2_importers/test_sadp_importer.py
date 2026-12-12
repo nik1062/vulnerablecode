@@ -14,6 +14,7 @@ from unittest.mock import patch
 import pytest
 from django.core.validators import URLValidator
 
+from vulnerabilities.models import VulnerabilityReference
 from vulnerabilities.pipelines.v2_importers.sadp_importer import SadpImporterPipeline
 from vulnerabilities.pipelines.v2_importers.sadp_importer import get_supplier_containers
 from vulnerabilities.pipelines.v2_importers.sadp_importer import parse_supplier_adp
@@ -98,6 +99,31 @@ def sample_repo(tmp_path):
     return tmp_path
 
 
+def test_clone(mock_fetch_via_vcs, mock_vcs_response):
+    pipeline = SadpImporterPipeline()
+    pipeline.clone()
+
+    mock_fetch_via_vcs.assert_called_once_with(pipeline.repo_url)
+    assert pipeline.vcs_response == mock_vcs_response
+
+
+def test_clean_downloads(mock_fetch_via_vcs, mock_vcs_response):
+    pipeline = SadpImporterPipeline()
+    pipeline.clone()
+    pipeline.clean_downloads()
+
+    mock_vcs_response.delete.assert_called_once()
+
+
+def test_on_failure(mock_fetch_via_vcs, mock_vcs_response):
+    pipeline = SadpImporterPipeline()
+    pipeline.clone()
+
+    with patch.object(pipeline, "clean_downloads") as mock_clean:
+        pipeline.on_failure()
+        mock_clean.assert_called_once()
+
+
 def test_get_supplier_containers():
     suppliers = get_supplier_containers(SAMPLE_MULTI_SUPPLIER_CVE)
     assert len(suppliers) == 2
@@ -105,6 +131,12 @@ def test_get_supplier_containers():
         "siemens-SADP",
         "redhat-SADP",
     ]
+
+
+def test_get_supplier_containers_without_suppliers():
+    data = {"containers": {"adp": [{"providerMetadata": {"shortName": "CVE"}}]}}
+    assert get_supplier_containers(data) == []
+    assert get_supplier_containers({}) == []
 
 
 def test_parse_supplier_adp_siemens_and_redhat():
@@ -125,6 +157,17 @@ def test_parse_supplier_adp_siemens_and_redhat():
     assert redhat_adv.weaknesses == [79]
     assert len(redhat_adv.severities) == 1
     assert redhat_adv.severities[0].value == "7.5"
+
+
+def test_parse_supplier_adp_reference_types():
+    suppliers = get_supplier_containers(SAMPLE_MULTI_SUPPLIER_CVE)
+    url = "https://example.com"
+
+    siemens_adv = parse_supplier_adp("CVE-2024-9999", suppliers[0], url, SAMPLE_MULTI_SUPPLIER_CVE)
+    redhat_adv = parse_supplier_adp("CVE-2024-9999", suppliers[1], url, SAMPLE_MULTI_SUPPLIER_CVE)
+
+    assert siemens_adv.references[0].reference_type == VulnerabilityReference.ADVISORY
+    assert redhat_adv.references[0].reference_type == VulnerabilityReference.BUG
 
 
 def test_collect_advisories(sample_repo, mock_vcs_response, mock_fetch_via_vcs):
@@ -148,3 +191,43 @@ def test_collect_advisories(sample_repo, mock_vcs_response, mock_fetch_via_vcs):
 
     pipeline.clean_downloads()
     mock_vcs_response.delete.assert_called_once()
+
+
+def test_collect_advisories_skips_record_without_cve_id(
+    tmp_path, mock_vcs_response, mock_fetch_via_vcs
+):
+    records_dir = tmp_path / "Published SADP Records" / "2024" / "0xxx"
+    records_dir.mkdir(parents=True)
+    (records_dir / "CVE-2024-0001.json").write_text(json.dumps({"containers": {}}))
+    mock_vcs_response.dest_dir = str(tmp_path)
+
+    pipeline = SadpImporterPipeline()
+    pipeline.clone()
+
+    assert list(pipeline.collect_advisories()) == []
+
+
+def test_collect_advisories_ignores_archived_data(
+    sample_repo, mock_vcs_response, mock_fetch_via_vcs
+):
+    archived_dir = sample_repo / "Archived Pilot Data"
+    archived_dir.mkdir()
+    (archived_dir / "CVE-2024-0003.json").write_text(json.dumps(SAMPLE_MULTI_SUPPLIER_CVE))
+    mock_vcs_response.dest_dir = str(sample_repo)
+
+    pipeline = SadpImporterPipeline()
+    pipeline.clone()
+
+    assert len(list(pipeline.collect_advisories())) == 2
+
+
+def test_collect_advisories_with_invalid_json(sample_repo, mock_vcs_response, mock_fetch_via_vcs):
+    bad_file = sample_repo / "Published SADP Records" / "2024" / "9xxx" / "CVE-2024-0002.json"
+    bad_file.write_text("invalid_json")
+    mock_vcs_response.dest_dir = str(sample_repo)
+
+    pipeline = SadpImporterPipeline()
+    pipeline.clone()
+
+    with pytest.raises(json.JSONDecodeError):
+        list(pipeline.collect_advisories())
