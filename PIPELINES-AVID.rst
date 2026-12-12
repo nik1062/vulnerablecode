@@ -141,3 +141,9 @@ The following table describes how each pipeline constructs its AVID.
    * - collect_{repo_name}_fix_commits
      - {repo_name}_fix_commits
      - CVE ID / GHSA ID of the record
+   * - sadp_importer_v2
+     - sadp_pilot
+     - {CVE ID}/{supplier shortName} of the SADP container
+   * - sadp_importer_v2
+     - sadp_pilot
+     - {CVE ID}/{supplier shortName} of the SADP container
