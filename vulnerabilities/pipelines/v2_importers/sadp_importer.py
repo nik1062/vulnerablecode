@@ -11,6 +11,7 @@ import logging
 import re
 from pathlib import Path
 from typing import Iterable
+from urllib.parse import quote
 
 import dateparser
 from fetchcode.vcs import fetch_via_vcs
@@ -39,20 +40,17 @@ def parse_supplier_adp(
     advisory_url: str,
     raw_data: dict,
 ) -> AdvisoryDataV2:
-    # 1. Supplier ka naam nikaalo (e.g. "siemens-SADP" ya "redhat-SADP")
     supplier_name = supplier_adp.get("providerMetadata", {}).get("shortName", "unknown")
 
-    # 2. Unique advisory_id banao taaki 2 suppliers hone par clash na ho
+    # One CVE can carry several supplier containers; the supplier name keeps ids unique.
     advisory_id = f"{cve_id}/{supplier_name}"
 
-    # 3. English summary nikaalo (Siemens mein empty "" rahegi)
     summary = ""
     for desc in supplier_adp.get("descriptions", []):
         if desc.get("lang") in ["en", "en-US"]:
             summary = desc.get("value", "")
             break
 
-    # 4. Publish date parse karo (agar available ho)
     date_published = supplier_adp.get("datePublic")
     if date_published:
         date_published = dateparser.parse(
@@ -64,7 +62,6 @@ def parse_supplier_adp(
             },
         )
 
-    # 5. CVSS severities nikaalo
     severities = []
     scoring_map = {
         "cvssV4_0": SCORING_SYSTEMS["cvssv4"],
@@ -83,7 +80,6 @@ def parse_supplier_adp(
                     )
                 )
 
-    # 6. References (URLs) nikaalo
     references = []
     ref_type_map = {
         "exploit": VulnerabilityReference.EXPLOIT,
@@ -109,7 +105,6 @@ def parse_supplier_adp(
             )
         )
 
-    # 7. CWE weaknesses nikaalo
     weaknesses = set()
     for problem in supplier_adp.get("problemTypes", []):
         for desc in problem.get("descriptions", []):
@@ -135,6 +130,12 @@ def parse_supplier_adp(
 
 
 class SadpImporterPipeline(VulnerableCodeBaseImporterPipelineV2):
+    """
+    Supplier ADP (SADP) Importer Pipeline
+
+    Collect one advisory per supplier ADP container found in the CVE records
+    published in the CVEProject/sadp-pilot repository.
+    """
 
     pipeline_id = "sadp_importer_v2"
     datasource_id = "sadp_pilot"
@@ -178,6 +179,7 @@ class SadpImporterPipeline(VulnerableCodeBaseImporterPipelineV2):
                 base_path=base_path,
                 url="https://github.com/CVEProject/sadp-pilot/blob/main/",
             )
+            advisory_url = quote(advisory_url, safe=":/")
 
             for supplier_adp in get_supplier_containers(raw_data):
                 yield parse_supplier_adp(

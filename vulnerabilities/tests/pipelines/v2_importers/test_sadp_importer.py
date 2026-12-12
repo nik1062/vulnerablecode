@@ -12,6 +12,7 @@ from unittest.mock import MagicMock
 from unittest.mock import patch
 
 import pytest
+from django.core.validators import URLValidator
 
 from vulnerabilities.pipelines.v2_importers.sadp_importer import SadpImporterPipeline
 from vulnerabilities.pipelines.v2_importers.sadp_importer import get_supplier_containers
@@ -139,6 +140,11 @@ def test_collect_advisories(sample_repo, mock_vcs_response, mock_fetch_via_vcs):
         "CVE-2024-9999/siemens-SADP",
         "CVE-2024-9999/redhat-SADP",
     }
+
+    validator = URLValidator()
+    for advisory in advisories:
+        validator(advisory.url)
+        assert "%20" in advisory.url
 
     pipeline.clean_downloads()
     mock_vcs_response.delete.assert_called_once()
